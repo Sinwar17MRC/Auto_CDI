@@ -30,10 +30,12 @@ class JobPosting(BaseModel):
 
 
 class ApplicationStatus(str, Enum):
-    discovered = "discovered"
-    approved = "approved"          # user has green-lit; tailor stage will pick up
-    ready = "ready"
-    submitted = "submitted"
+    discovered = "discovered"           # just scraped
+    approved = "approved"               # shortlist OK'd; tailor stage will pick up
+    ready = "ready"                     # CV + cover compiled
+    awaiting_confirmation = "awaiting_confirmation"   # sent to Telegram for review
+    email_drafted = "email_drafted"     # Gmail draft created; user needs to send
+    submitted = "submitted"             # user sent the email / clicked apply
     interviewing = "interviewing"
     rejected = "rejected"
     offer = "offer"
@@ -47,6 +49,11 @@ class Application(BaseModel):
     cover_letter_path: str = ""
     outbox_dir: str = ""
     status: ApplicationStatus = ApplicationStatus.discovered
+    confirmation_msg_id: Optional[int] = None
+    recruiter_email: str = ""
+    email_subject: str = ""
+    email_body: str = ""
+    gmail_draft_id: str = ""
     applied_at: Optional[datetime] = None
     follow_up_at: Optional[date] = None
     response_at: Optional[datetime] = None

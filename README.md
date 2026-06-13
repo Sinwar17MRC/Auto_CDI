@@ -1,181 +1,208 @@
 # auto-pfe
 
-Automated Moroccan job discovery + per-JD LaTeX CV adaptation + human-in-the-loop apply tracker.
+Automated Moroccan job discovery + per-JD LaTeX CV adaptation + per-job Gmail draft + tracker. Human-in-the-loop on every step that matters; bot does the rest.
 
-## How it works (two-stage flow)
+## Flow
 
 ```
-                ┌──────────────────────────────────────────────┐
-                │  STAGE 1 — discover  (cheap, on a cron)      │
-                │                                              │
-  Job boards ───┼──> scrape ──> LLM-extract JD ──> LLM-score   │
-                │                                       │      │
-                │                                       ▼      │
-                │                                fit_score 1-5 │
-                │                                       │      │
-                │                              shortlist >= 3  │
-                └──────────────────────────────────────┬───────┘
-                                                       │
-                                ┌──────────────────────┴────────────────────┐
-                                │                                           │
-                                ▼                                           ▼
-                       Telegram card                              data/jobs.xlsx
-                       Approve / Skip buttons                     set status=approved
-                                │                                           │
-                                └────────────┬──────────────────────────────┘
-                                             │
-                ┌────────────────────────────▼─────────────────────────────┐
-                │  STAGE 2 — tailor  (expensive, only on approved jobs)    │
-                │                                                          │
-                │   for each approved -> Opus tailors CV + cover           │
-                │                     -> latexmk compiles                  │
-                │                     -> jobs/outbox/<date>_<co>_<role>/   │
-                │                     -> status=ready                      │
-                └──────────────────────────┬───────────────────────────────┘
-                                           │
-                                           ▼
-                       You open outbox, click submit on the site,
-                       mark status=submitted in Excel.
+   discover  (cron, Gemini Flash)         Stage 1 — cheap
+   ───────────────────────────────────────────────────────
+   scrape Rekrute, Emploi.ma, Anapec, LinkedIn/Indeed/Glassdoor (jobspy)
+        → LLM extract JD into normalized record
+        → LLM score fit 1..5 against your profile
+        → upsert into Supabase
+        → if score >= MIN_FIT_SCORE: Telegram card with ✅/⏭ buttons
+
+                              ↓  (you tap ✅ or set status=approved in Excel)
+
+   tailor   (parallel, Sonnet)            Stage 2 — focused
+   ───────────────────────────────────────────────────────
+   ThreadPool of TAILOR_PARALLELISM workers, for each approved:
+        → matcher picks best base CV (ai / data_eng / analytics)
+        → Sonnet rewrites .tex (aggressive mode = may add skills/bullets)
+        → Sonnet drafts cover letter
+        → latexmk compiles both
+        → outbox/<date>_<company>_<role>/{cv,cover}.pdf
+        → status = ready
+
+                              ↓
+
+   send-confirmations  (instant on next tick)
+   ───────────────────────────────────────────────────────
+   For each ready job: bot sends cv.pdf + cover.pdf as Telegram docs
+                       + message with [✅ Confirm & draft email] [🔄 Re-tailor] [❌ Cancel]
+   status = awaiting_confirmation
+
+                              ↓  (you tap ✅ Confirm in Telegram)
+
+   poll-telegram handles the tap:
+        → Sonnet drafts a personalized email body + extracts recruiter email from JD
+        → Gmail API creates a draft in your Gmail Drafts folder with both PDFs attached
+        → status = email_drafted
+        → bot replies: "Draft created. Open Gmail, review, send. Then tap 📨 Sent."
+
+                              ↓  (you send in Gmail, tap 📨 Sent)
+
+   status = submitted, applied_at = NOW
 ```
 
-**You never auto-apply.** No bot clicks submit on LinkedIn/Indeed (ToS + ban risk). The bot does the 95% of grunt work; you do the 30-second submit and 2-second status edit.
+Tracker: `data/jobs.xlsx` + `python -m jobs.pipeline status` + Telegram `/status` command.
 
-## Minimum setup (3 things)
+## Minimum local setup
 
-### 1. Supabase
+### 1. Supabase (free)
+- New project at supabase.com → Settings → Database → Connection string (URI)
+- Paste into `.env` as `DATABASE_URL`
 
-- https://supabase.com → new free project.
-- Settings → Database → Connection string → URI (`postgresql://...:6543/postgres` pooler form is fine).
-- Paste into `.env` as `DATABASE_URL`.
-
-### 2. OpenRouter
-
-- https://openrouter.ai/keys → create key, paste into `.env` as `OPENROUTER_API_KEY`.
+### 2. OpenRouter (your credits)
+- https://openrouter.ai/keys → paste into `.env` as `OPENROUTER_API_KEY`
 
 ### 3. Install + init
-
 ```powershell
 cd C:\Users\hj\OneDrive\Bureau\auto-pfe
 copy .env.example .env
-notepad .env           # fill the two required values
+notepad .env
 
-py -3 -m venv .venv    # only first time
+py -3 -m venv .venv
 .\.venv\Scripts\python -m pip install -e .
+# Force-upgrade numpy (python-jobspy pins an old version with no py3.14 wheels)
+.\.venv\Scripts\python -m pip install --upgrade "numpy>=2.1"
 
 .\.venv\Scripts\python -m jobs.pipeline check
-.\.venv\Scripts\python -m jobs.pipeline init      # creates Supabase tables
+.\.venv\Scripts\python -m jobs.pipeline init
 ```
 
-## Optional: Telegram bot (~2 min, makes shortlist approval one-tap)
+## Telegram bot (~3 min — enables one-tap approve)
 
 1. Open Telegram → `@BotFather` → `/newbot` → name it. **Copy the token.**
-2. Search for your new bot in Telegram → tap **Start** → send any message ("hi").
-3. Run:
-   ```powershell
-   .\.venv\Scripts\python -m jobs.pipeline telegram-setup
+2. Search for your new bot → tap **Start** → send any message ("hi").
+3. `.\.venv\Scripts\python -m jobs.pipeline telegram-setup` — paste token. Chat_id auto-discovered and written to `.env`.
+
+## Gmail OAuth (for drafts) — ~5 min
+
+1. **Google Cloud Console** → new project (or reuse the one you'll use for GCP deploy).
+2. **APIs & Services → Library** → enable **Gmail API**.
+3. **OAuth consent screen** → External → fill the form. Add yourself as a Test User.
+4. **APIs & Services → Credentials → Create credentials → OAuth client ID** → Application type: **Desktop app** → name it. Copy the Client ID and Client Secret.
+5. Paste into `.env`:
    ```
-   Paste the token when prompted. It auto-discovers your `chat_id` and writes both to `.env`.
+   GMAIL_OAUTH_CLIENT_ID=...apps.googleusercontent.com
+   GMAIL_OAUTH_CLIENT_SECRET=...
+   ```
+6. `.\.venv\Scripts\python -m jobs.pipeline gmail-setup` → browser opens → consent → token stored in Supabase (so cloud workers can use it too).
 
-That's it. The bot will now send you a card per shortlisted job with **✅ Approve** and **⏭ Skip** buttons.
-
-## Optional: Email digest
-
-In `.env`:
-
-```
-GMAIL_ADDRESS=imad37.bziz@gmail.com
-GMAIL_APP_PASSWORD=xxxx xxxx xxxx xxxx
-```
-
-The app password is generated at https://myaccount.google.com/apppasswords (requires 2-step verification). 16 chars, paste with the spaces.
-
-## Daily use
+## Local daily use
 
 ```powershell
-# Manual (do everything once):
-.\.venv\Scripts\python -m jobs.pipeline run-all
-
-# Or staged:
-.\.venv\Scripts\python -m jobs.pipeline discover           # Stage 1
-# ... approve in Telegram OR mark status=approved in jobs.xlsx ...
-.\.venv\Scripts\python -m jobs.pipeline from-excel         # if you used Excel
-.\.venv\Scripts\python -m jobs.pipeline poll-telegram      # if you used Telegram
-.\.venv\Scripts\python -m jobs.pipeline tailor             # Stage 2
-
-# After you submit on the site, change status=submitted in jobs.xlsx, then:
-.\.venv\Scripts\python -m jobs.pipeline from-excel
+.\.venv\Scripts\python -m jobs.pipeline run-all      # discover (if due) + poll + tailor + send-confirmations + poll
+.\.venv\Scripts\python -m jobs.pipeline status       # current tracker
+.\.venv\Scripts\python -m jobs.pipeline sync-excel   # refresh jobs.xlsx
 ```
 
-## Automation (Windows Task Scheduler — one line)
-
+Or stage-by-stage:
 ```powershell
-schtasks /Create /SC HOURLY /TN "auto-pfe" `
-  /TR "C:\Users\hj\OneDrive\Bureau\auto-pfe\.venv\Scripts\pythonw.exe -m jobs.pipeline run-all"
+.\.venv\Scripts\python -m jobs.pipeline discover --force
+.\.venv\Scripts\python -m jobs.pipeline tailor
+.\.venv\Scripts\python -m jobs.pipeline send-confirmations
+.\.venv\Scripts\python -m jobs.pipeline poll-telegram
 ```
 
-That runs `discover + poll-telegram + tailor` every hour. Discovery is cheap; tailoring only fires on approved jobs.
+## Cloud deploy (GCP, 24/7) — one script
 
-## CV adaptation mode
+You need: `gcloud` CLI installed and authenticated (`gcloud auth login`), a GCP project with billing/credits enabled.
 
-`.env`:
+```bash
+# In a Git Bash / WSL shell (the deploy script is bash):
+cd /c/Users/hj/OneDrive/Bureau/auto-pfe
+chmod +x gcp/deploy.sh
+
+# Required env (drop in a tmp script you delete after):
+export PROJECT_ID=your-gcp-project-id
+export OPENROUTER_API_KEY=sk-or-v1-...
+export DATABASE_URL='postgresql://postgres.xxx:PASSWORD@aws-0-eu-central-1.pooler.supabase.com:6543/postgres'
+export TELEGRAM_BOT_TOKEN=...
+export TELEGRAM_CHAT_ID=...
+export GMAIL_ADDRESS=imad37.bziz@gmail.com
+export GMAIL_OAUTH_CLIENT_ID=...
+export GMAIL_OAUTH_CLIENT_SECRET=...
+export CV_BASE_DIR_LOCAL=/c/Users/hj/OneDrive/Bureau/cvbz   # for staging CVs into image
+
+# Run:
+./gcp/deploy.sh
 ```
-ADAPTATION_MODE=aggressive   # or stretch, or safe
+
+What the script does:
+1. Enables Artifact Registry repo (if missing).
+2. **Stages your local cvbz/*.tex into `./cvs/`** — Dockerfile bakes them into the image.
+3. Builds + pushes the image via **Cloud Build** (no local Docker needed).
+4. Creates/updates a **Cloud Run Job** with your env as variables.
+5. Creates a **Cloud Scheduler** entry that invokes the job every 30 min (Africa/Casablanca TZ).
+
+Cloud Run Job uses Supabase for **all** state (Telegram offset, last discover time, Gmail OAuth token). The cloud and local installs share the same database, so nothing diverges.
+
+**8-hour cadence:** Scheduler hits the job every 30 min for Telegram poll responsiveness, but `discover` internally checks `state.last_discover_at` and only scrapes if `>= DISCOVER_INTERVAL_HOURS` (default 8) have passed. So you get fresh job scraping every 8h and ≤30-min latency on button taps.
+
+After deploy:
+```bash
+# Test it:
+gcloud run jobs execute auto-pfe-job --region europe-west1 --project $PROJECT_ID
+
+# Tail logs:
+gcloud beta run jobs logs tail auto-pfe-job --region europe-west1 --project $PROJECT_ID
 ```
 
-| Mode | What the LLM may do |
-|---|---|
-| **safe** | Only reorder + rephrase what's already in your CV. |
-| **stretch** | Above + claim transferable tech (pandas → polars, PyTorch → JAX). |
-| **aggressive** *(default)* | Above + invent project bullets / add technologies to match the JD, framed against your real employers/dates. May claim familiarity with tools you haven't used. **Interview risk** — be ready to back any claim if asked. |
+To bump CVs / code: edit, re-run `./gcp/deploy.sh`. Same idempotent path.
 
-Adaptation never changes: your name, employers, dates, education, or contact info.
+## Models
+
+| Task | Default model | Env var |
+|---|---|---|
+| JD extraction / fit scoring / CV matching | `google/gemini-2.5-flash` | `DISCOVER_MODEL` |
+| CV tailoring / cover letter | `anthropic/claude-sonnet-4` | `TAILOR_MODEL` |
+| Email body | `anthropic/claude-sonnet-4` | `EMAIL_MODEL` |
 
 ## Status values
 
 | Status | Meaning |
 |---|---|
-| `discovered` | Just scraped, not yet reviewed by you |
+| `discovered` | Just scraped |
 | `approved` | You said yes — Stage 2 will tailor on next run |
-| `ready` | CV + cover compiled, sitting in outbox, waiting for you to submit |
-| `submitted` | You clicked submit on the real site |
+| `ready` | CV + cover compiled, waiting to be sent for confirmation |
+| `awaiting_confirmation` | Sent to Telegram; you haven't tapped yet |
+| `email_drafted` | Gmail draft exists; you need to send it |
+| `submitted` | You sent it |
 | `interviewing` / `rejected` / `offer` | Outcomes |
-| `passed` | You skipped this one |
-
-## Sources
-
-| Source | Mechanism | Status |
-|---|---|---|
-| `rekrute` | HTML scrape + LLM JD extraction | wired |
-| `emploi_ma` | HTML scrape + LLM JD extraction | wired |
-| `anapec` | HTML scrape + LLM JD extraction | wired |
-| `jobspy` | `python-jobspy` library — LinkedIn + Indeed + Glassdoor in one shot | wired |
-
-Add a source by dropping `jobs/sources/<name>.py` with a `discover(max_pages)` function returning `[(external_id, url)]`, or `discover_jobs()` returning `list[JobPosting]` directly. Register it in `jobs/sources/__init__.py`.
+| `passed` | Skipped |
 
 ## Repo layout
 
 ```
 auto-pfe/
-├── shared/            # llm, http, db, notify, models, config
+├── shared/                # llm, http, db, notify, models, config
 ├── jobs/
-│   ├── sources/       # rekrute, emploi_ma, anapec, jobspy_src
-│   ├── extract.py     # generic JD -> JobPosting via LLM
-│   ├── scoring.py     # 1..5 fit score per JD
-│   ├── cv_registry.py # the 3 base CVs (AI, DataEng, Analytics)
-│   ├── matcher.py     # JD -> best base CV
-│   ├── adapter.py     # JD + base.tex -> tailored.tex (modes: safe/stretch/aggressive)
-│   ├── compiler.py    # latexmk wrapper
-│   ├── telegram_io.py # shortlist cards + callback polling
-│   ├── excel_sync.py  # DB <-> jobs.xlsx
-│   └── pipeline.py    # CLI orchestration
-├── data/              # auto-generated: jobs.xlsx, digest.md, logs/
-└── jobs/outbox/       # per-job ready-to-submit packets
+│   ├── sources/           # rekrute, emploi_ma, anapec, jobspy_src
+│   ├── extract.py         # JD -> JobPosting via LLM
+│   ├── scoring.py         # 1..5 fit score
+│   ├── matcher.py         # JD -> base CV pick
+│   ├── adapter.py         # CV + cover tailoring (safe/stretch/aggressive)
+│   ├── compiler.py        # latexmk wrapper
+│   ├── email_drafter.py   # email body + recruiter-email extraction
+│   ├── gmail_draft.py     # Gmail API draft creation (OAuth)
+│   ├── telegram_io.py     # cards, callbacks, /status
+│   ├── status.py          # tracker view
+│   ├── excel_sync.py      # DB <-> jobs.xlsx
+│   ├── cv_registry.py     # ai / data_eng / analytics base CVs
+│   └── pipeline.py        # CLI orchestration
+├── gcp/deploy.sh          # one-shot GCP deploy
+├── Dockerfile             # python:3.12 + texlive
+├── data/                  # auto-generated
+└── jobs/outbox/           # per-job application packets
 ```
 
 ## Troubleshooting
 
-- **`latexmk: MISSING`** — `winget install MiKTeX.MiKTeX`, then open a fresh PowerShell.
-- **Source returns 0 jobs** — anti-bot may have throttled you. `http.py` already does throttling + UA rotation; wait, or run with `--source jobspy` to bypass the HTML scrapers.
-- **LaTeX compile fails** — open `jobs/outbox/<job>/cv.tex`, look for stray markdown or unbalanced braces. Re-running `tailor` regenerates from scratch (it's idempotent on approved status).
-- **Telegram button does nothing** — buttons fire `callback_query` events; you need `poll-telegram` (or `run-all`) running on a schedule to process them. Each tap is queued by Telegram until polled.
-- **`Model not found`** — set `LLM_MODEL_FAST` / `LLM_MODEL_QUALITY` in `.env` to whatever OpenRouter slugs you have credits on.
+- **numpy segfault on Windows** — `python-jobspy` pins NumPy 1.26.3 (no py3.14 wheels). Fix: `pip install --upgrade "numpy>=2.1"`.
+- **latexmk: MISSING** — `winget install MiKTeX.MiKTeX`, then fresh PowerShell.
+- **Gmail draft fails** — run `gmail-setup` again; check OAuth consent screen has your email as a Test User.
+- **Source returns 0 jobs** — anti-bot throttling. Wait, or run with `--source jobspy` only.
+- **Cloud Run Job times out** — bump `--task-timeout` in `gcp/deploy.sh`; default is 30m which fits 20 jobs.

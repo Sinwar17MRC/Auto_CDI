@@ -1,0 +1,14 @@
+.venv/
+__pycache__/
+*.pyc
+.env
+data/
+jobs/outbox/
+tests/
+.git/
+*.pdf
+*.log
+*.aux
+.idea/
+.vscode/
+# DO NOT ignore cvs/ — it is staged by deploy.sh and must reach the build context.

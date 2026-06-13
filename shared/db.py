@@ -129,17 +129,26 @@ def upsert_application(app: Application) -> int:
             """
             INSERT INTO applications (
                 job_id, base_cv, tailored_cv_path, cover_letter_path,
-                outbox_dir, status, applied_at, follow_up_at, response_at, notes
+                outbox_dir, status, confirmation_msg_id,
+                recruiter_email, email_subject, email_body, gmail_draft_id,
+                applied_at, follow_up_at, response_at, notes
             ) VALUES (
                 %(job_id)s, %(base_cv)s, %(tailored_cv_path)s, %(cover_letter_path)s,
-                %(outbox_dir)s, %(status)s, %(applied_at)s, %(follow_up_at)s, %(response_at)s, %(notes)s
+                %(outbox_dir)s, %(status)s, %(confirmation_msg_id)s,
+                %(recruiter_email)s, %(email_subject)s, %(email_body)s, %(gmail_draft_id)s,
+                %(applied_at)s, %(follow_up_at)s, %(response_at)s, %(notes)s
             )
             ON CONFLICT (job_id) DO UPDATE SET
-                base_cv = EXCLUDED.base_cv,
-                tailored_cv_path = EXCLUDED.tailored_cv_path,
-                cover_letter_path = EXCLUDED.cover_letter_path,
-                outbox_dir = EXCLUDED.outbox_dir,
+                base_cv = COALESCE(NULLIF(EXCLUDED.base_cv,''), applications.base_cv),
+                tailored_cv_path = COALESCE(NULLIF(EXCLUDED.tailored_cv_path,''), applications.tailored_cv_path),
+                cover_letter_path = COALESCE(NULLIF(EXCLUDED.cover_letter_path,''), applications.cover_letter_path),
+                outbox_dir = COALESCE(NULLIF(EXCLUDED.outbox_dir,''), applications.outbox_dir),
                 status = EXCLUDED.status,
+                confirmation_msg_id = COALESCE(EXCLUDED.confirmation_msg_id, applications.confirmation_msg_id),
+                recruiter_email = COALESCE(NULLIF(EXCLUDED.recruiter_email,''), applications.recruiter_email),
+                email_subject = COALESCE(NULLIF(EXCLUDED.email_subject,''), applications.email_subject),
+                email_body = COALESCE(NULLIF(EXCLUDED.email_body,''), applications.email_body),
+                gmail_draft_id = COALESCE(NULLIF(EXCLUDED.gmail_draft_id,''), applications.gmail_draft_id),
                 notes = EXCLUDED.notes
             RETURNING id
             """,
@@ -148,6 +157,95 @@ def upsert_application(app: Application) -> int:
         row = cur.fetchone()
         conn.commit()
         return int(row["id"])
+
+
+def list_ready_for_confirmation(limit: int = 10) -> list[dict[str, Any]]:
+    """Jobs whose CV+cover are compiled but not yet sent to Telegram for confirmation."""
+    with connect() as conn, conn.cursor() as cur:
+        cur.execute(
+            """
+            SELECT j.*, a.outbox_dir, a.tailored_cv_path, a.cover_letter_path
+              FROM jobs j
+              JOIN applications a ON a.job_id = j.id
+             WHERE a.status = 'ready'
+             ORDER BY j.fit_score DESC
+             LIMIT %s
+            """,
+            (limit,),
+        )
+        return list(cur.fetchall())
+
+
+def get_job_and_application(job_id: int) -> dict[str, Any] | None:
+    """Single job + application row, used by callback handlers."""
+    with connect() as conn, conn.cursor() as cur:
+        cur.execute(
+            """
+            SELECT j.*, a.outbox_dir, a.tailored_cv_path, a.cover_letter_path,
+                   a.recruiter_email, a.gmail_draft_id, a.status,
+                   a.confirmation_msg_id, a.base_cv
+              FROM jobs j
+              JOIN applications a ON a.job_id = j.id
+             WHERE j.id = %s
+            """,
+            (job_id,),
+        )
+        return cur.fetchone()
+
+
+def set_confirmation_msg(job_id: int, msg_id: int) -> None:
+    with connect() as conn, conn.cursor() as cur:
+        cur.execute(
+            "UPDATE applications SET confirmation_msg_id = %s WHERE job_id = %s",
+            (msg_id, job_id),
+        )
+        conn.commit()
+
+
+def save_email_draft(
+    job_id: int,
+    *,
+    subject: str,
+    body: str,
+    recruiter_email: str,
+    gmail_draft_id: str,
+) -> None:
+    with connect() as conn, conn.cursor() as cur:
+        cur.execute(
+            """
+            UPDATE applications
+               SET status = 'email_drafted',
+                   email_subject = %s,
+                   email_body = %s,
+                   recruiter_email = %s,
+                   gmail_draft_id = %s
+             WHERE job_id = %s
+            """,
+            (subject, body, recruiter_email, gmail_draft_id, job_id),
+        )
+        conn.commit()
+
+
+def status_counts() -> dict[str, int]:
+    with connect() as conn, conn.cursor() as cur:
+        cur.execute("SELECT status, COUNT(*) AS n FROM applications GROUP BY status")
+        return {row["status"]: int(row["n"]) for row in cur.fetchall()}
+
+
+def recent_applications(limit: int = 10) -> list[dict[str, Any]]:
+    with connect() as conn, conn.cursor() as cur:
+        cur.execute(
+            """
+            SELECT j.company, j.role, a.status, a.applied_at, a.response_at
+              FROM applications a
+              JOIN jobs j ON j.id = a.job_id
+             WHERE a.status IN ('email_drafted','submitted','interviewing','rejected','offer')
+             ORDER BY COALESCE(a.applied_at, j.discovered_at) DESC
+             LIMIT %s
+            """,
+            (limit,),
+        )
+        return list(cur.fetchall())
 
 
 def list_active_view() -> list[dict[str, Any]]:

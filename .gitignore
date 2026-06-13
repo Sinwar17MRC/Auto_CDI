@@ -14,6 +14,9 @@ data/logs/
 data/digest.md
 jobs/outbox/
 
+# CVs are staged into ./cvs/ only during deploy and removed after
+cvs/
+
 # LaTeX build artifacts
 *.aux
 *.log

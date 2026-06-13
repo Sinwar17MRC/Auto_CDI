@@ -71,7 +71,7 @@ def extract_job(source: str, external_id: str, url: str) -> Optional[JobPosting]
                 {"role": "system", "content": _SYSTEM},
                 {"role": "user", "content": text},
             ],
-            quality=False,
+            task=llm.TASK_DISCOVER,
             max_tokens=2048,
         )
     except Exception as e:

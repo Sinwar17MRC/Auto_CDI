@@ -35,7 +35,7 @@ def pick_base_cv(job: JobPosting) -> tuple[str, str]:
                 {"role": "system", "content": "Tu sélectionnes le CV le plus pertinent pour une offre. Réponds en JSON strict."},
                 {"role": "user", "content": user},
             ],
-            quality=False,
+            task=llm.TASK_DISCOVER,
             max_tokens=500,
         )
         label = str(data.get("label", "")).strip().lower()

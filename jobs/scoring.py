@@ -44,7 +44,7 @@ def score_job(job: JobPosting) -> tuple[int, str]:
                 {"role": "system", "content": _SYSTEM},
                 {"role": "user", "content": user},
             ],
-            quality=False,
+            task=llm.TASK_DISCOVER,
             max_tokens=300,
         )
         score = int(data.get("score", 0))

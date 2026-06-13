@@ -121,7 +121,7 @@ def tailor_cv(job: JobPosting, base_label: str) -> str:
             {"role": "system", "content": _cv_system()},
             {"role": "user", "content": user},
         ],
-        quality=True,
+        task=llm.TASK_TAILOR,
         temperature=0.3,
         max_tokens=8192,
     )
@@ -142,7 +142,7 @@ def tailor_cover_letter(job: JobPosting, cover_template: str) -> str:
             {"role": "system", "content": _COVER_SYSTEM},
             {"role": "user", "content": user},
         ],
-        quality=True,
+        task=llm.TASK_TAILOR,
         temperature=0.5,
         max_tokens=2048,
     )

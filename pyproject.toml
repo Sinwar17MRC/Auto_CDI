@@ -16,6 +16,9 @@ dependencies = [
     "feedparser>=6.0",
     "python-jobspy>=1.1.82",
     "numpy>=2.1",                   # override python-jobspy's pin to 1.26 (no py3.14 wheels)
+    "google-api-python-client>=2.140",
+    "google-auth-oauthlib>=1.2",
+    "google-auth-httplib2>=0.2",
 ]
 
 [project.scripts]
