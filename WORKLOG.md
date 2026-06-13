@@ -89,7 +89,7 @@ None.
 - No `LICENSE` file in repo yet. Add one if this ever goes public.
 
 ### Commit
-- (pending — will commit after this turn)
+- `1594994` docs: AGENTS.md / PROJECT.md / WORKLOG.md (onboarding + history + entry template)
 
 ---
 
