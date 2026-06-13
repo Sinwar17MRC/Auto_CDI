@@ -34,15 +34,19 @@ def upsert_job(job: JobPosting) -> tuple[int, bool]:
             INSERT INTO jobs (
                 source, external_id, url, company, role, location,
                 contract_type, seniority, salary, language,
-                jd_text, jd_summary, apply_url, closes_at, discovered_at
+                jd_text, jd_summary, apply_url, closes_at,
+                fit_score, fit_reason, discovered_at
             ) VALUES (
                 %(source)s, %(external_id)s, %(url)s, %(company)s, %(role)s, %(location)s,
                 %(contract_type)s, %(seniority)s, %(salary)s, %(language)s,
-                %(jd_text)s, %(jd_summary)s, %(apply_url)s, %(closes_at)s, %(discovered_at)s
+                %(jd_text)s, %(jd_summary)s, %(apply_url)s, %(closes_at)s,
+                %(fit_score)s, %(fit_reason)s, %(discovered_at)s
             )
             ON CONFLICT (source, external_id) DO UPDATE SET
                 url = EXCLUDED.url,
-                jd_summary = COALESCE(NULLIF(EXCLUDED.jd_summary,''), jobs.jd_summary)
+                jd_summary = COALESCE(NULLIF(EXCLUDED.jd_summary,''), jobs.jd_summary),
+                fit_score = GREATEST(EXCLUDED.fit_score, jobs.fit_score),
+                fit_reason = COALESCE(NULLIF(EXCLUDED.fit_reason,''), jobs.fit_reason)
             RETURNING id, (xmax = 0) AS was_new
             """,
             job.model_dump(mode="json"),
@@ -50,6 +54,73 @@ def upsert_job(job: JobPosting) -> tuple[int, bool]:
         row = cur.fetchone()
         conn.commit()
         return int(row["id"]), bool(row["was_new"])
+
+
+def set_shortlist_msg(job_id: int, msg_id: int) -> None:
+    with connect() as conn, conn.cursor() as cur:
+        cur.execute("UPDATE jobs SET shortlist_msg_id = %s WHERE id = %s", (msg_id, job_id))
+        conn.commit()
+
+
+def get_state(key: str, default: str = "") -> str:
+    with connect() as conn, conn.cursor() as cur:
+        cur.execute("SELECT value FROM state WHERE key = %s", (key,))
+        row = cur.fetchone()
+        return row["value"] if row else default
+
+
+def set_state(key: str, value: str) -> None:
+    with connect() as conn, conn.cursor() as cur:
+        cur.execute(
+            "INSERT INTO state (key, value) VALUES (%s, %s) "
+            "ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value",
+            (key, value),
+        )
+        conn.commit()
+
+
+def list_pending_tailoring(limit: int = 20) -> list[dict[str, Any]]:
+    """Approved jobs whose application is not yet 'ready'."""
+    with connect() as conn, conn.cursor() as cur:
+        cur.execute(
+            """
+            SELECT j.*, a.status
+              FROM jobs j
+              JOIN applications a ON a.job_id = j.id
+             WHERE a.status = 'approved'
+             ORDER BY j.fit_score DESC, j.discovered_at DESC
+             LIMIT %s
+            """,
+            (limit,),
+        )
+        return list(cur.fetchall())
+
+
+def list_new_for_shortlist(limit: int = 30) -> list[dict[str, Any]]:
+    """Discovered jobs (not yet approved/skipped) sorted by fit, for the shortlist notification."""
+    with connect() as conn, conn.cursor() as cur:
+        cur.execute(
+            """
+            SELECT j.*, a.status
+              FROM jobs j
+              JOIN applications a ON a.job_id = j.id
+             WHERE a.status = 'discovered'
+             ORDER BY j.fit_score DESC, j.discovered_at DESC
+             LIMIT %s
+            """,
+            (limit,),
+        )
+        return list(cur.fetchall())
+
+
+def set_application_status_by_job_id(job_id: int, status: str) -> bool:
+    with connect() as conn, conn.cursor() as cur:
+        cur.execute(
+            "UPDATE applications SET status = %s WHERE job_id = %s",
+            (status, job_id),
+        )
+        conn.commit()
+        return cur.rowcount > 0
 
 
 def upsert_application(app: Application) -> int:
@@ -87,6 +158,7 @@ def list_active_view() -> list[dict[str, Any]]:
             SELECT j.id AS job_id, j.source, j.company, j.role, j.location,
                    j.contract_type, j.seniority, j.salary, j.url, j.apply_url,
                    j.jd_summary, j.closes_at, j.discovered_at,
+                   j.fit_score, j.fit_reason,
                    a.base_cv, a.outbox_dir, a.status, a.applied_at,
                    a.follow_up_at, a.response_at, a.notes
             FROM jobs j

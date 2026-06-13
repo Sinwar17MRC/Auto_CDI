@@ -30,6 +30,8 @@ class Settings:
     LLM_MODEL_QUALITY = _opt("LLM_MODEL_QUALITY", "anthropic/claude-opus-4")
 
     CV_BASE_DIR = Path(_opt("CV_BASE_DIR", str(Path.home() / "OneDrive" / "Bureau" / "cvbz")))
+    ADAPTATION_MODE = _opt("ADAPTATION_MODE", "aggressive").lower()
+    MIN_FIT_SCORE = int(_opt("MIN_FIT_SCORE", "3"))
 
     GMAIL_ADDRESS = _opt("GMAIL_ADDRESS")
     GMAIL_APP_PASSWORD = _opt("GMAIL_APP_PASSWORD")

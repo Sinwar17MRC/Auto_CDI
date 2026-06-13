@@ -24,11 +24,14 @@ class JobPosting(BaseModel):
     jd_summary: str = ""
     apply_url: str = ""
     closes_at: Optional[date] = None
+    fit_score: int = 0       # 1..5; 0 = unscored
+    fit_reason: str = ""
     discovered_at: datetime = Field(default_factory=datetime.utcnow)
 
 
 class ApplicationStatus(str, Enum):
     discovered = "discovered"
+    approved = "approved"          # user has green-lit; tailor stage will pick up
     ready = "ready"
     submitted = "submitted"
     interviewing = "interviewing"

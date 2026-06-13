@@ -2,88 +2,155 @@
 
 Automated Moroccan job discovery + per-JD LaTeX CV adaptation + human-in-the-loop apply tracker.
 
-## What it does
+## How it works (two-stage flow)
 
-1. **Discovers** new job postings on Rekrute, Emploi.ma, and Anapec.
-2. **Extracts** each JD with an LLM into a normalized record (company, role, contract, location, summary, deadline).
-3. **Picks** the best base CV from your three (`new_CDI_AI`, `new_CDI_DataEng`, `new_CDI_Analytics`) using an LLM matcher with keyword-overlap fallback.
-4. **Tailors** the LaTeX CV to the JD vocabulary (without inventing experience) and drafts a short cover letter, using Opus for quality.
-5. **Compiles** both to PDF with `latexmk`.
-6. **Drops** a ready-to-submit folder under `jobs/outbox/<date>_<company>_<role>/` with `cv.pdf`, `cover.pdf`, `form_data.json`, and `apply.md` (checklist + apply URL).
-7. **Tracks** everything in Supabase Postgres and mirrors it to `data/jobs.xlsx` for hand-editing.
-8. **Notifies** you (email + Telegram + local digest.md).
-
-**You stay in the loop on submit.** No auto-clicking — auto-apply violates LinkedIn/Indeed ToS and produces worse applications. The bot does the 95% of grunt work; you do the 30 seconds of clicking.
-
-## Minimum setup (3 steps)
-
-### 1. Create a Supabase project
-
-- Go to https://supabase.com, create a free project.
-- Project Settings -> Database -> Connection string -> **URI** (the `postgresql://...:6543/postgres` pooler URL works).
-- Paste it into `.env` as `DATABASE_URL`.
-
-### 2. Drop in your OpenRouter key
-
-- Get the key from https://openrouter.ai/keys.
-- Paste into `.env` as `OPENROUTER_API_KEY`.
-
-### 3. Configure & init
-
-```powershell
-# Copy the template and edit the two required values:
-copy .env.example .env
-notepad .env
-
-# Create the venv (if you haven't yet) and install:
-py -3 -m venv .venv
-.\.venv\Scripts\python -m pip install -e .
-
-# Verify env + latexmk + CV files:
-.\.venv\Scripts\python -m jobs.pipeline check
-
-# Create the Supabase tables:
-.\.venv\Scripts\python -m jobs.pipeline init
+```
+                ┌──────────────────────────────────────────────┐
+                │  STAGE 1 — discover  (cheap, on a cron)      │
+                │                                              │
+  Job boards ───┼──> scrape ──> LLM-extract JD ──> LLM-score   │
+                │                                       │      │
+                │                                       ▼      │
+                │                                fit_score 1-5 │
+                │                                       │      │
+                │                              shortlist >= 3  │
+                └──────────────────────────────────────┬───────┘
+                                                       │
+                                ┌──────────────────────┴────────────────────┐
+                                │                                           │
+                                ▼                                           ▼
+                       Telegram card                              data/jobs.xlsx
+                       Approve / Skip buttons                     set status=approved
+                                │                                           │
+                                └────────────┬──────────────────────────────┘
+                                             │
+                ┌────────────────────────────▼─────────────────────────────┐
+                │  STAGE 2 — tailor  (expensive, only on approved jobs)    │
+                │                                                          │
+                │   for each approved -> Opus tailors CV + cover           │
+                │                     -> latexmk compiles                  │
+                │                     -> jobs/outbox/<date>_<co>_<role>/   │
+                │                     -> status=ready                      │
+                └──────────────────────────┬───────────────────────────────┘
+                                           │
+                                           ▼
+                       You open outbox, click submit on the site,
+                       mark status=submitted in Excel.
 ```
 
-That's it. No notifications are required to run — they're optional.
+**You never auto-apply.** No bot clicks submit on LinkedIn/Indeed (ToS + ban risk). The bot does the 95% of grunt work; you do the 30-second submit and 2-second status edit.
+
+## Minimum setup (3 things)
+
+### 1. Supabase
+
+- https://supabase.com → new free project.
+- Settings → Database → Connection string → URI (`postgresql://...:6543/postgres` pooler form is fine).
+- Paste into `.env` as `DATABASE_URL`.
+
+### 2. OpenRouter
+
+- https://openrouter.ai/keys → create key, paste into `.env` as `OPENROUTER_API_KEY`.
+
+### 3. Install + init
+
+```powershell
+cd C:\Users\hj\OneDrive\Bureau\auto-pfe
+copy .env.example .env
+notepad .env           # fill the two required values
+
+py -3 -m venv .venv    # only first time
+.\.venv\Scripts\python -m pip install -e .
+
+.\.venv\Scripts\python -m jobs.pipeline check
+.\.venv\Scripts\python -m jobs.pipeline init      # creates Supabase tables
+```
+
+## Optional: Telegram bot (~2 min, makes shortlist approval one-tap)
+
+1. Open Telegram → `@BotFather` → `/newbot` → name it. **Copy the token.**
+2. Search for your new bot in Telegram → tap **Start** → send any message ("hi").
+3. Run:
+   ```powershell
+   .\.venv\Scripts\python -m jobs.pipeline telegram-setup
+   ```
+   Paste the token when prompted. It auto-discovers your `chat_id` and writes both to `.env`.
+
+That's it. The bot will now send you a card per shortlisted job with **✅ Approve** and **⏭ Skip** buttons.
+
+## Optional: Email digest
+
+In `.env`:
+
+```
+GMAIL_ADDRESS=imad37.bziz@gmail.com
+GMAIL_APP_PASSWORD=xxxx xxxx xxxx xxxx
+```
+
+The app password is generated at https://myaccount.google.com/apppasswords (requires 2-step verification). 16 chars, paste with the spaces.
 
 ## Daily use
 
 ```powershell
-# Full run: scrape -> extract -> match -> tailor -> compile -> outbox -> Excel
-.\.venv\Scripts\python -m jobs.pipeline run
+# Manual (do everything once):
+.\.venv\Scripts\python -m jobs.pipeline run-all
 
-# Or scoped:
-.\.venv\Scripts\python -m jobs.pipeline run --source rekrute --limit 3
+# Or staged:
+.\.venv\Scripts\python -m jobs.pipeline discover           # Stage 1
+# ... approve in Telegram OR mark status=approved in jobs.xlsx ...
+.\.venv\Scripts\python -m jobs.pipeline from-excel         # if you used Excel
+.\.venv\Scripts\python -m jobs.pipeline poll-telegram      # if you used Telegram
+.\.venv\Scripts\python -m jobs.pipeline tailor             # Stage 2
 
-# Review the outbox folders, submit manually, then in jobs.xlsx mark status=submitted:
+# After you submit on the site, change status=submitted in jobs.xlsx, then:
 .\.venv\Scripts\python -m jobs.pipeline from-excel
 ```
 
-## Optional: notifications
-
-Add to `.env`:
-
-```
-# Gmail SMTP (one-time app password):
-GMAIL_ADDRESS=imad37.bziz@gmail.com
-GMAIL_APP_PASSWORD=xxxx xxxx xxxx xxxx    # https://myaccount.google.com/apppasswords
-
-# Telegram bot (DM @BotFather, then visit https://api.telegram.org/bot<TOKEN>/getUpdates):
-TELEGRAM_BOT_TOKEN=...
-TELEGRAM_CHAT_ID=...
-```
-
-Each channel is independent — the pipeline writes `data/digest.md` regardless.
-
-## Scheduled run (optional, Windows Task Scheduler)
+## Automation (Windows Task Scheduler — one line)
 
 ```powershell
-schtasks /Create /SC HOURLY /MO 6 /TN "auto-pfe-jobs" `
-  /TR "C:\Users\hj\OneDrive\Bureau\auto-pfe\.venv\Scripts\pythonw.exe -m jobs.pipeline run" `
-  /SD 01/01/2026 /ST 08:00
+schtasks /Create /SC HOURLY /TN "auto-pfe" `
+  /TR "C:\Users\hj\OneDrive\Bureau\auto-pfe\.venv\Scripts\pythonw.exe -m jobs.pipeline run-all"
 ```
+
+That runs `discover + poll-telegram + tailor` every hour. Discovery is cheap; tailoring only fires on approved jobs.
+
+## CV adaptation mode
+
+`.env`:
+```
+ADAPTATION_MODE=aggressive   # or stretch, or safe
+```
+
+| Mode | What the LLM may do |
+|---|---|
+| **safe** | Only reorder + rephrase what's already in your CV. |
+| **stretch** | Above + claim transferable tech (pandas → polars, PyTorch → JAX). |
+| **aggressive** *(default)* | Above + invent project bullets / add technologies to match the JD, framed against your real employers/dates. May claim familiarity with tools you haven't used. **Interview risk** — be ready to back any claim if asked. |
+
+Adaptation never changes: your name, employers, dates, education, or contact info.
+
+## Status values
+
+| Status | Meaning |
+|---|---|
+| `discovered` | Just scraped, not yet reviewed by you |
+| `approved` | You said yes — Stage 2 will tailor on next run |
+| `ready` | CV + cover compiled, sitting in outbox, waiting for you to submit |
+| `submitted` | You clicked submit on the real site |
+| `interviewing` / `rejected` / `offer` | Outcomes |
+| `passed` | You skipped this one |
+
+## Sources
+
+| Source | Mechanism | Status |
+|---|---|---|
+| `rekrute` | HTML scrape + LLM JD extraction | wired |
+| `emploi_ma` | HTML scrape + LLM JD extraction | wired |
+| `anapec` | HTML scrape + LLM JD extraction | wired |
+| `jobspy` | `python-jobspy` library — LinkedIn + Indeed + Glassdoor in one shot | wired |
+
+Add a source by dropping `jobs/sources/<name>.py` with a `discover(max_pages)` function returning `[(external_id, url)]`, or `discover_jobs()` returning `list[JobPosting]` directly. Register it in `jobs/sources/__init__.py`.
 
 ## Repo layout
 
@@ -91,33 +158,24 @@ schtasks /Create /SC HOURLY /MO 6 /TN "auto-pfe-jobs" `
 auto-pfe/
 ├── shared/            # llm, http, db, notify, models, config
 ├── jobs/
-│   ├── sources/       # rekrute, emploi_ma, anapec
+│   ├── sources/       # rekrute, emploi_ma, anapec, jobspy_src
 │   ├── extract.py     # generic JD -> JobPosting via LLM
-│   ├── cv_registry.py # the 3 base CVs
+│   ├── scoring.py     # 1..5 fit score per JD
+│   ├── cv_registry.py # the 3 base CVs (AI, DataEng, Analytics)
 │   ├── matcher.py     # JD -> best base CV
-│   ├── adapter.py     # JD + base.tex -> tailored.tex + cover.tex
+│   ├── adapter.py     # JD + base.tex -> tailored.tex (modes: safe/stretch/aggressive)
 │   ├── compiler.py    # latexmk wrapper
+│   ├── telegram_io.py # shortlist cards + callback polling
 │   ├── excel_sync.py  # DB <-> jobs.xlsx
 │   └── pipeline.py    # CLI orchestration
 ├── data/              # auto-generated: jobs.xlsx, digest.md, logs/
 └── jobs/outbox/       # per-job ready-to-submit packets
 ```
 
-## Editing the Excel tracker
-
-`data/jobs.xlsx` is **derived from Supabase**. Edits to the `status` and `notes` columns flow back when you run `from-excel`. All other columns are overwritten on the next `sync-excel`/`run`.
-
-Status values: `discovered`, `ready`, `submitted`, `interviewing`, `rejected`, `offer`, `passed`.
-
 ## Troubleshooting
 
-- **`latexmk: MISSING`** — install MiKTeX: `winget install MiKTeX.MiKTeX`. Open a fresh PowerShell so the new PATH is picked up.
-- **Source returns 0 jobs** — the site may have rate-limited you, or changed markup. Inspect `data/logs/`. The HTTP client has rotating UAs and throttling, but you may need to wait or adjust `_MIN_GAP` in `shared/http.py`.
-- **LaTeX compile fails on a tailored CV** — open `jobs/outbox/<job>/cv.tex` and look for unbalanced braces or stray markdown. The error log is `cv_error.txt` next to it. Re-running `pipeline run` regenerates from scratch.
-- **OpenRouter model not found** — set `LLM_MODEL_FAST` / `LLM_MODEL_QUALITY` in `.env` to whatever you have credits on. Defaults: `anthropic/claude-sonnet-4` and `anthropic/claude-opus-4`.
-
-## Known limits (deliberate)
-
-- **LinkedIn & Indeed** are not in the source list yet — both are aggressive about anti-bot. LinkedIn discovery is best done via a saved-search RSS feed; add a source module under `jobs/sources/` when you have one.
-- **Foreign opportunities** out of scope.
-- **No auto-submit.** This is a feature, not a limitation.
+- **`latexmk: MISSING`** — `winget install MiKTeX.MiKTeX`, then open a fresh PowerShell.
+- **Source returns 0 jobs** — anti-bot may have throttled you. `http.py` already does throttling + UA rotation; wait, or run with `--source jobspy` to bypass the HTML scrapers.
+- **LaTeX compile fails** — open `jobs/outbox/<job>/cv.tex`, look for stray markdown or unbalanced braces. Re-running `tailor` regenerates from scratch (it's idempotent on approved status).
+- **Telegram button does nothing** — buttons fire `callback_query` events; you need `poll-telegram` (or `run-all`) running on a schedule to process them. Each tap is queued by Telegram until polled.
+- **`Model not found`** — set `LLM_MODEL_FAST` / `LLM_MODEL_QUALITY` in `.env` to whatever OpenRouter slugs you have credits on.

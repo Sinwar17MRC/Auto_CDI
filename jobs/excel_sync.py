@@ -13,7 +13,9 @@ from shared.config import settings
 
 COLUMNS = [
     ("job_id", 8),
-    ("source", 12),
+    ("fit_score", 6),
+    ("status", 14),
+    ("source", 14),
     ("company", 24),
     ("role", 32),
     ("location", 18),
@@ -25,10 +27,10 @@ COLUMNS = [
     ("apply_url", 40),
     ("base_cv", 12),
     ("outbox_dir", 36),
-    ("status", 14),
     ("applied_at", 16),
     ("follow_up_at", 12),
     ("response_at", 16),
+    ("fit_reason", 40),
     ("jd_summary", 60),
     ("notes", 30),
 ]
