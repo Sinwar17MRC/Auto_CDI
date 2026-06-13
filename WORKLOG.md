@@ -57,6 +57,42 @@ What you ran to confirm it works. Paste exit codes or one-line outcomes. If you 
 
 # History
 
+## 2026-06-13 — Wire GitHub remote and push history
+
+**Agent:** Claude Sonnet 4.6 / claude-code
+**Session shape:** ops
+**Status:** done
+**Spawned by:** user — "we doing git add and commit on auto-pfe where there isn't already a cloud repo on github connected with it" → user created the GitHub repo and supplied the URL.
+
+### Scope
+Added the `origin` remote pointing at `https://github.com/Sinwar17MRC/Auto_CDI.git`, renamed the local branch to `main`, pushed all 6 existing commits. No code changes. Repo on GitHub is **private** (confirmed by user before pushing) because `jobs/pipeline.py` PROFILE dict contains personal contact info and the CV registry references personal files. Initial `push -u` had to be run from the user's PowerShell because the tool's bash has no TTY for Git Credential Manager's browser prompt; after that one auth, Windows Credential Manager caches the credential and future pushes from any shell work.
+
+### Decisions made
+- Used `git -C <abs path>` for every git call after the BidGen wrong-repo incident earlier in the session — bash cwd was unreliable in this session and `-C` makes the target unambiguous.
+- Did **not** install the `gh` CLI just for this; manual repo creation on github.com is faster.
+- Did **not** push BidGen anywhere; that's a separate project.
+
+### Files touched
+None (ops only).
+
+### New deps / env vars
+None.
+
+### Verification
+- `git remote -v` shows `origin https://github.com/Sinwar17MRC/Auto_CDI.git`
+- `git ls-remote origin main` returns the same SHA as local `HEAD` after push completed.
+- `.gitignore` reviewed before push — `.env`, `.venv/`, `data/*`, `jobs/outbox/`, `cvs/` are all excluded; no secrets shipped.
+
+### Follow-ups for the next agent
+- README + AGENTS.md don't yet mention the GitHub URL — fine to add as a "source" link if useful, but no urgency since the docs are intra-repo.
+- If you ever wire GitHub Actions, the workflow file goes in `.github/workflows/`. Repo currently has none — `gcp/deploy.sh` is the only deployment automation.
+- `gh` CLI still not installed — install with `winget install GitHub.cli` next time the user needs PR / issue workflows.
+
+### Commit
+- (no commit — ops only; this entry is a record of the push event, not of a code change.)
+
+---
+
 ## 2026-06-13 — Author project docs (AGENTS.md, PROJECT.md, WORKLOG.md)
 
 **Agent:** Claude Sonnet 4.6 / claude-code
